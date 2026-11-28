@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var ITER = 200000;                 // PBKDF2 — كل ما يزيد كل ما التخمين يبقى أصعب (وفتح التطبيق أبطأ شوية)
   var MAX_FAILS = 5;
   var LOCK_IDLE = 10 * 60e3, LOCK_HIDDEN = 5 * 60e3, SYNC_EVERY = 2 * 60e3;
@@ -236,6 +236,15 @@
   function prep() {
     if (!S || !S.data) return;
     var byId = {}, today = localDay(), fresh = S.data.today === today;
+    // المخدومين الجداد اللي لسه متبعتوش: بيظهروا في الكشف بكود مؤقت لحد ما الشيت يدّيهم كود
+    S.data.deacons = S.data.deacons.filter(function (d) { return !d._tmp; });
+    S.queue.forEach(function (q) {
+      if (q.type !== 'add') return;
+      S.data.deacons.push({ id: q.tmp, _tmp: true, name: q.d.name, cls: q.d.cls, aliases: [], notes: q.d.notes || '',
+        phone: q.d.phone || '', fatherPhone: q.d.fatherPhone || '', motherPhone: q.d.motherPhone || '', birth: q.d.birth || '',
+        sibOut: '', family: '', address: q.d.address || '', location: q.d.location || '',
+        pts: 0, att: 0, sv: 0, miss: 0, last: '', td: [], tl: [], tp: 0, sib: [], sib2: [] });
+    });
     S.data.deacons.forEach(function (d) {
       byId[d.id] = d;
       d._pend = false;
@@ -278,6 +287,7 @@
       }
     });
     S.data.deacons.forEach(function (d) {
+      if (d._tmp) d._pend = true;
       d.tl.sort(function (a, b) { return a[1] - b[1]; });
       if (!Array.isArray(d.aliases)) d.aliases = splitList(d.aliases);
       d.sib = d.sib || [];
@@ -353,7 +363,12 @@
     var me = S;
     var step = Promise.resolve({ ok: true });
     if (S.queue.length) {
-      var batch = S.queue.slice(0, 300);
+      // اللي مربوط بمخدوم جديد لسه من غير كود بيستنى لحد ما الشيت يدّيله كود (عشان ميضيعش لو الشيت قديم)
+      var isTmp = function (x) { return /^N-/.test(String(x || '')); };
+      var batch = S.queue.filter(function (q) {
+        return !(isTmp(q.id) || isTmp(q.a) || isTmp(q.b) || (q.ids || []).some(isTmp));
+      }).slice(0, 300);
+      var sentAdds = batch.some(function (q) { return q.type === 'add'; });
       step = call('push', {
         token: S.token,
         edits: batch.filter(function (q) { return q.type === 'edit'; })
@@ -365,13 +380,29 @@
         unatts: batch.filter(function (q) { return q.type === 'unatt'; })
           .map(function (q) { return { uid: q.uid, t: q.t, id: q.id, st: q.st, day: q.day }; }),
         points: batch.filter(function (q) { return q.type === 'pts'; })
-          .map(function (q) { return { uid: q.uid, t: q.t, ids: q.ids, pts: q.pts, reason: q.reason, note: q.note }; })
+          .map(function (q) { return { uid: q.uid, t: q.t, ids: q.ids, pts: q.pts, reason: q.reason, note: q.note }; }),
+        adds: batch.filter(function (q) { return q.type === 'add'; })
+          .map(function (q) { return Object.assign({ uid: q.uid, t: q.t, tmp: q.tmp }, q.d); })
       }).then(function (r) {
         if (!r.ok) throw r;
         var done = {};
         (r.done || []).forEach(function (u) { done[u] = true; });
         if (S !== me) return r;
         S.queue = S.queue.filter(function (q) { return !done[q.uid]; });
+        var map = {};
+        (r.added || []).forEach(function (a) { if (a.tmp && a.id) map[a.tmp] = a.id; });
+        if (Object.keys(map).length) {                  // الكود المؤقت ← الكود الحقيقي في اللي لسه مستني
+          var m = function (x) { return map[x] || x; };
+          S.queue.forEach(function (q) {
+            if (q.id) q.id = m(q.id);
+            if (q.a) { q.a = m(q.a); q.b = m(q.b); }
+            if (q.ids) q.ids = q.ids.map(m);
+          });
+          setTimeout(soon, 0);                          // ابعت اللي كان مستنيه
+          var dupN = (r.added || []).filter(function (a) { return a.dup; }).length;
+          if (dupN) toast(dupN === 1 ? 'المخدوم ده كان موجود في الكشف بنفس الاسم — اتربط بيه ✓' : dupN + ' كانوا موجودين بنفس الاسم — اتربطوا بيهم ✓', 4500);
+        }
+        if (sentAdds && !r.added) toast(ERR.badaction, 5000);   // الشيت لسه على Code.gs القديم
         var sk = r.skipped || [], dup = sk.filter(function (x) { return x.why === 'dup'; });
         if (dup.length) toast((dup.length === 1 && dup[0].name ? dup[0].name + ' كان' : dup.length + ' كانوا') + ' متسجلين في المحطة دي قبل كده ✓', 4000);
         else if (sk.length) toast('فيه ' + sk.length + ' تعديل مش من صلاحيتك ومتسجلش', 4000);
@@ -615,7 +646,7 @@
   function rowHtml(d, extra) {
     var miss = (d._miss || []).join('');
     return '<button class="row" data-open="' + esc(d.id) + '"><span class="av" style="background:' + hue(d.cls) + '">' + esc(d.name.slice(0, 1)) + '</span>' +
-      '<span class="tx"><b>' + esc(d.name) + '</b><small>' + esc(d.id + ' · ' + (d.cls || 'من غير فصل')) + (extra ? ' · ' + extra : '') + '</small></span>' +
+      '<span class="tx"><b>' + esc(d.name) + '</b><small>' + esc((d._tmp ? 'جديد' : d.id) + ' · ' + (d.cls || 'من غير فصل')) + (extra ? ' · ' + extra : '') + '</small></span>' +
       '<span class="flags">' + (d._pend ? '<em class="pend">مستني</em>' : '') + (miss ? '<span title="بيانات ناقصة">' + miss + '</span>' : '') + '</span></button>';
   }
 
@@ -664,6 +695,10 @@
     var res = search(UI.q);
     box.innerHTML = res.length ? res.map(function (d) { return rowHtml(d); }).join('')
       : '<div class="empty"><span class="big">🤷</span>مفيش حد بالاسم ده في ' + (S.me.all ? 'الكشف' : 'فصولك') + '</div>';
+    if (/[\u0600-\u06FFa-zA-Z]{2}/.test(UI.q)) {
+      box.insertAdjacentHTML('beforeend', '<button class="btn ghost" id="addQ" style="margin-top:10px">➕ ضيف «' + esc(UI.q.trim().slice(0, 40)) + '» مخدوم جديد</button>');
+      $('#addQ').onclick = function () { openNew(UI.q.trim()); };
+    }
   }
 
   /* ── الكشف ── */
@@ -680,12 +715,14 @@
     return chips +
       '<div class="list-head"><b>' + inCls.length + ' شماس</b>' +
       '<button class="chip' + (UI.missing ? ' on' : '') + '" id="miss">ناقصهم بيانات (' + missN + ')</button></div>' +
+      '<button class="btn gold" id="addNew" style="margin:0 0 10px">➕ مخدوم جديد</button>' +
       '<div class="res">' + (list.length ? list.map(function (d) { return rowHtml(d); }).join('') : '<div class="empty">مفيش حد هنا</div>') + '</div>' +
       '<p class="muted" style="margin:12px 4px">📵 مفيش ولا رقم · 👪 مفيش رقم أب أو أم · 🎂 مفيش تاريخ ميلاد</p>';
   }
   function bindList() {
     $$('[data-cls]').forEach(function (b) { b.onclick = function () { UI.cls = b.getAttribute('data-cls'); drawMain($('#app')); }; });
     $('#miss').onclick = function () { UI.missing = !UI.missing; drawMain($('#app')); };
+    $('#addNew').onclick = function () { openNew(); };
   }
 
   /* ── المزيد ── */
@@ -1203,7 +1240,7 @@
     var maybe = (d.sib2 || []).filter(function (x) { return !S.dismissed[d.id + '|' + x]; }).map(sibName).filter(Boolean);
     var sibLine = sure.length + ' في الخدمة' + (d.sibOut !== '' && d.sibOut != null ? ' + ' + d.sibOut + ' بره' : '');
     var html = '<div class="phead"><button class="x" aria-label="قفل">✕</button><h3>' + esc(d.name) + '</h3>' +
-      '<div class="tags"><span class="ltr">' + esc(d.id) + '</span><span>' + esc(d.cls || 'من غير فصل') + '</span>' +
+      '<div class="tags"><span class="ltr">' + esc(d._tmp ? 'جديد — لسه من غير كود' : d.id) + '</span><span>' + esc(d.cls || 'من غير فصل') + '</span>' +
       (a !== '' ? '<span>' + a + ' سنة</span>' : '') + (d._pend ? '<span>⏳ فيه تعديل مستني يتبعت</span>' : '') + '</div></div>' +
       '<div class="pbody">' +
       '<div class="card stats"><div><b>' + esc(d.pts || 0) + '</b><small>نقط السنة</small></div>' +
@@ -1259,11 +1296,26 @@
     ['address', 'العنوان', 'area'], ['location', 'اللوكيشن على الخريطة (لينك من جوجل مابس)', 'loc'],
     ['aliases', 'أسماء تانية بيتعرف بيها (افصل بـ ، )', 'text'], ['notes', 'ملاحظات', 'area']
   ];
-  function openEdit(id) {
-    var d = S._byId[id];
+  var NEW_FIELDS = ['name', 'cls', 'phone', 'fatherPhone', 'motherPhone', 'birth', 'address', 'location', 'notes'];
+  function myClasses() {
+    var all = S.data.classes || [];
+    if (S.me.all) return all.slice();
+    var out = (S.me.classes || []).slice();
+    all.forEach(function (c) { if (out.indexOf(c) < 0 && (S.me.classes || []).some(function (x) { return norm(x) === norm(c); })) out.push(c); });
+    return out;
+  }
+  /** مخدوم جديد: أي خادم يقدر يضيف لفصوله، حتى من غير نت */
+  function openNew(name) {
+    var cls = myClasses();
+    if (!cls.length && !S.me.all) return toast('مفيش فصل متحدد ليك — كلّم الأدمن', 3500);
+    openEdit(null, { name: name || '', cls: UI.cls && cls.indexOf(UI.cls) >= 0 ? UI.cls : cls[0] || '' });
+  }
+  function openEdit(id, blank) {
+    var isNew = !!blank, d = isNew ? blank : S._byId[id];
     if (!d) return;
-    var can = S.me.edit || [];
-    var html = '<div class="phead"><button class="x" aria-label="قفل">✕</button><h3>✏️ ' + esc(d.name) + '</h3></div><div class="pbody"><div class="card">' +
+    var addQ = d._tmp ? S.queue.filter(function (q) { return q.type === 'add' && q.tmp === d.id; })[0] : null;
+    var can = isNew || addQ ? NEW_FIELDS : S.me.edit || [];
+    var html = '<div class="phead"><button class="x" aria-label="قفل">✕</button><h3>' + (isNew ? '➕ مخدوم جديد' : '✏️ ' + esc(d.name)) + '</h3></div><div class="pbody"><div class="card">' +
       FIELDS.filter(function (f) { return can.indexOf(f[0]) >= 0; }).map(function (f) {
         var v = f[0] === 'aliases' ? (d.aliases || []).join('، ') : (d[f[0]] == null ? '' : d[f[0]]);
         var inp;
@@ -1272,8 +1324,12 @@
           inp = '<input class="t ltr" style="display:block;width:100%" dir="ltr" data-f="location" value="' + esc(v) + '" placeholder="https://maps.app.goo.gl/…">' +
             '<button class="btn ghost" type="button" id="here" style="margin-top:8px">📍 استخدم مكاني دلوقتي (لو إنت عند البيت)</button>';
         }
+        else if (f[2] === 'cls' && (isNew || addQ) && !myClasses().length) {
+          inp = '<input class="t" style="display:block;width:100%" data-f="cls" placeholder="اسم الفصل" value="' + esc(v) + '">';
+        }
         else if (f[2] === 'cls') {
-          inp = '<select class="t" data-f="cls">' + (S.data.classes || []).concat(d.cls && (S.data.classes || []).indexOf(d.cls) < 0 ? [d.cls] : [])
+          var opts = isNew || addQ ? myClasses() : (S.data.classes || []);
+          inp = '<select class="t" data-f="cls">' + opts.concat(d.cls && opts.indexOf(d.cls) < 0 ? [d.cls] : [])
             .map(function (c) { return '<option' + (c === d.cls ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>';
         } else {
           var type = f[2] === 'tel' ? 'tel' : f[2] === 'date' ? 'date' : f[2] === 'num' ? 'number' : 'text';
@@ -1283,7 +1339,7 @@
         }
         return '<label class="f">' + esc(f[1]) + '</label>' + inp + (f[2] === 'tel' ? '<div class="muted" data-w="' + f[0] + '"></div>' : '');
       }).join('') +
-      '<button class="btn" id="saveEdit">حفظ</button><div id="emsg"></div>' +
+      '<button class="btn' + (isNew ? ' gold' : '') + '" id="saveEdit">' + (isNew ? '➕ ضيف للفصل' : 'حفظ') + '</button><div id="emsg"></div>' +
       '<p class="muted" style="margin-top:10px">بيتحفظ على موبايلك على طول، ويتبعت للشيت أول ما يبقى فيه نت.</p></div></div>';
     var s = openSheet(html);
     $$('input[type=tel]', s).forEach(function (inp) {
@@ -1309,7 +1365,9 @@
         }, { enableHighAccuracy: true, timeout: 20000 });
       };
     }
+    if (isNew) { var nm = $('[data-f="name"]', s); setTimeout(function () { var a = document.activeElement; if (!a || !a.closest || !a.closest('.sheet [data-f]')) nm.focus(); }, 60); }
     $('#saveEdit', s).onclick = function () {
+      if (isNew || addQ) return saveNew();
       var changes = [];
       $$('[data-f]', s).forEach(function (inp) {
         var f = inp.getAttribute('data-f'), v = inp.value.trim(), old;
@@ -1342,6 +1400,38 @@
         sync();
       });
     };
+    function saveNew() {
+      var v = {};
+      $$('[data-f]', s).forEach(function (inp) { v[inp.getAttribute('data-f')] = inp.value.trim(); });
+      v.name = (v.name || '').replace(/\s+/g, ' ');
+      if (v.name.replace(/\s/g, '').length < 2) { toast('اكتب اسم المخدوم'); return $('[data-f="name"]', s).focus(); }
+      if (!v.cls) return toast('اختار الفصل');
+      ['phone', 'fatherPhone', 'motherPhone'].forEach(function (f) { v[f] = normPhone(v[f] || ''); });
+      if (v.location && !/^https:\/\//.test(v.location) && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(toLatin(v.location))) {
+        return toast('اللوكيشن لازم يكون لينك من جوجل مابس أو «مكاني دلوقتي»', 3500);
+      }
+      var key = norm(v.cls) + '|' + norm(v.name);
+      var same = S.data.deacons.filter(function (x) { return x.id !== d.id && norm(x.cls) + '|' + norm(x.name) === key; })[0];
+      if (same) {
+        toast('«' + same.name + '» موجود في ' + same.cls + ' خلاص', 3500);
+        closeSheet(); openCard(same.id); return;
+      }
+      var tmp;
+      if (addQ) { addQ.d = v; tmp = addQ.tmp; }
+      else {
+        var u = uid();
+        tmp = 'N-' + u;
+        S.queue.push({ type: 'add', uid: u, t: Date.now(), tmp: tmp, d: v });
+      }
+      prep();
+      save().then(function () {
+        closeSheet();
+        openCard(tmp);
+        refresh();
+        toast(navigator.onLine ? 'اتضاف ✓ — هياخد كود أول ما يتبعت' : 'اتضاف على الموبايل — هيتبعت وياخد كود أول ما يبقى فيه نت', 3500);
+        sync();
+      });
+    }
   }
 
   /* ═════════ استيراد كشف (الأدمن) ═════════ */

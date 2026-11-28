@@ -1,6 +1,6 @@
 /* بيحفظ الصفحة على الموبايل عشان تفتح من غير نت.
    لما تغيّر أي ملف في التطبيق، زوّد رقم النسخة هنا عشان الموبايلات تاخد الجديد. */
-var CACHE = 'khedma-v4';
+var CACHE = 'khedma-v6';
 var FILES = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './icon-maskable.png', './fonts/cairo.css',
   './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-latin-400-normal.woff2',
@@ -9,7 +9,10 @@ var FILES = ['./', './index.html', './app.js', './config.js', './manifest.webman
   './fonts/cairo-arabic-900-normal.woff2', './fonts/cairo-latin-900-normal.woff2'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
+  // cache:'reload' = هات الملفات من النت فعلاً، مش من نسخة المتصفح القديمة (GitHub بيخليها 10 دقايق)
+  e.waitUntil(caches.open(CACHE).then(function (c) {
+    return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); }));
+  }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener('activate', function (e) {
@@ -23,13 +26,13 @@ self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   if (/config\.js$/.test(new URL(req.url).pathname)) {         // الرابط: من النت الأول عشان لو الأدمن غيّره
-    e.respondWith(fetch(req).then(function (r) {
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then(function (r) {
       if (r && r.ok) { var c2 = r.clone(); caches.open(CACHE).then(function (c) { c.put(req, c2); }); }
       return r;
     }).catch(function () { return caches.match(req, { ignoreSearch: true }); }));
     return;
   }
-  var net = fetch(req).then(function (r) {
+  var net = fetch(req, { cache: 'no-cache' }).then(function (r) {
     if (r && r.ok) { var copy = r.clone(); caches.open(CACHE).then(function (c) { c.put(req, copy); }); }
     return r;
   }).catch(function () { return null; });
