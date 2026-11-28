@@ -7,7 +7,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0.0';
+  var VERSION = '1.3.0';
   var ITER = 200000;                 // PBKDF2 — كل ما يزيد كل ما التخمين يبقى أصعب (وفتح التطبيق أبطأ شوية)
   var MAX_FAILS = 5;
   var LOCK_IDLE = 10 * 60e3, LOCK_HIDDEN = 5 * 60e3, SYNC_EVERY = 2 * 60e3;
@@ -33,6 +33,11 @@
     var c = window.APP_CONFIG && String(window.APP_CONFIG.api || '').trim();
     if (/^https?:\/\//.test(c)) return c;
     try { return localStorage.getItem('khedma_api') || ''; } catch (e) { return ''; }
+  }
+  function skin() { return document.documentElement.getAttribute('data-skin') || 'gold'; }
+  function crossSvg(cls) { return '<svg class="' + (cls || 'crs') + '" viewBox="0 0 100 100" aria-hidden="true"><use href="#cr" width="100" height="100"/></svg>'; }
+  function logo() {
+    return skin() === 'gold' ? '<div class="emblem">' + crossSvg('') + '</div>' : '<img class="logo" src="icon-192.png" alt="">';
   }
   function toast(msg, ms) {
     var old = $('.toast');
@@ -224,11 +229,40 @@
   }
 
   /** بيجهّز الكشف للبحث (الأسماء المتوحدة) ويطبّق التعديلات اللي لسه متبعتتش */
+  function localDay(t) {
+    var d = t ? new Date(t) : new Date();
+    return Math.floor((d.getTime() - d.getTimezoneOffset() * 6e4) / 864e5);
+  }
   function prep() {
     if (!S || !S.data) return;
-    var byId = {};
-    S.data.deacons.forEach(function (d) { byId[d.id] = d; d._pend = false; });
+    var byId = {}, today = localDay(), fresh = S.data.today === today;
+    S.data.deacons.forEach(function (d) {
+      byId[d.id] = d;
+      d._pend = false;
+      if (!d._srv) d._srv = { td: (d.td || []).slice(), tl: (d.tl || []).slice(), tp: d.tp || 0, pts: d.pts || 0 };   // اللي جاي من الشيت
+      d.td = fresh ? d._srv.td.slice() : [];
+      d.tl = fresh ? (d._srv.tl || []).map(function (e) { return e.slice(); }) : [];
+      d.tp = fresh ? d._srv.tp : 0;
+      d.pts = d._srv.pts;
+      d._pa = {};
+    });
     S.queue.forEach(function (q) {
+      var x = byId[q.id];
+      if ((q.type === 'att' || q.type === 'unatt') && x && q.day === today) {
+        var i = x.td.indexOf(q.st);
+        if (q.type === 'att' && i < 0) { x.td.push(q.st); x.tl.push([q.st, q.t]); }
+        if (q.type === 'unatt' && i >= 0) { x.td.splice(i, 1); x.tl = x.tl.filter(function (e) { return e[0] !== q.st; }); }
+        x._pa[q.st] = true;
+      }
+      if (q.type === 'pts') {
+        (q.ids || []).forEach(function (id) {
+          var y = byId[id];
+          if (!y) return;
+          y.pts += q.pts;
+          if (q.day === today) y.tp += q.pts;
+          y._pend = true;
+        });
+      }
       if (q.type === 'edit' && byId[q.id]) {
         byId[q.id][q.field] = q.field === 'aliases' ? splitList(q.value) : q.value;
         byId[q.id]._pend = true;
@@ -244,6 +278,7 @@
       }
     });
     S.data.deacons.forEach(function (d) {
+      d.tl.sort(function (a, b) { return a[1] - b[1]; });
       if (!Array.isArray(d.aliases)) d.aliases = splitList(d.aliases);
       d.sib = d.sib || [];
       d.sib2 = d.sib2 || [];
@@ -262,6 +297,7 @@
     if (!d.phone && !d.fatherPhone && !d.motherPhone) m.push('📵');
     else if (!d.fatherPhone && !d.motherPhone) m.push('👪');
     if (!d.birth) m.push('🎂');
+    if (!d.address && !d.location) m.push('🏠');
     return m;
   }
 
@@ -305,6 +341,7 @@
     if (UI.status === 'run') return 'بيزامن…';
     if (UI.status === 'off') return n ? 'مفيش نت — ' + n + ' مستني' : 'مفيش نت';
     if (UI.status === 'err') return n ? 'مشكلة — ' + n + ' مستني' : 'مشكلة في المزامنة';
+    if (n) return 'هيتبعت دلوقتي — ' + n + ' مستني';
     return S && S.lastSync ? 'متزامن ' + timeLabel(S.lastSync) : 'متزامن';
   }
 
@@ -322,14 +359,22 @@
         edits: batch.filter(function (q) { return q.type === 'edit'; })
           .map(function (q) { return { uid: q.uid, t: q.t, id: q.id, field: q.field, value: q.value }; }),
         links: batch.filter(function (q) { return q.type === 'link'; })
-          .map(function (q) { return { uid: q.uid, t: q.t, a: q.a, b: q.b }; })
+          .map(function (q) { return { uid: q.uid, t: q.t, a: q.a, b: q.b }; }),
+        atts: batch.filter(function (q) { return q.type === 'att'; })
+          .map(function (q) { return { uid: q.uid, t: q.t, id: q.id, st: q.st }; }),
+        unatts: batch.filter(function (q) { return q.type === 'unatt'; })
+          .map(function (q) { return { uid: q.uid, t: q.t, id: q.id, st: q.st, day: q.day }; }),
+        points: batch.filter(function (q) { return q.type === 'pts'; })
+          .map(function (q) { return { uid: q.uid, t: q.t, ids: q.ids, pts: q.pts, reason: q.reason, note: q.note }; })
       }).then(function (r) {
         if (!r.ok) throw r;
         var done = {};
         (r.done || []).forEach(function (u) { done[u] = true; });
         if (S !== me) return r;
         S.queue = S.queue.filter(function (q) { return !done[q.uid]; });
-        if (r.skipped && r.skipped.length) toast('فيه ' + r.skipped.length + ' تعديل مش من صلاحيتك ومتسجلش', 4000);
+        var sk = r.skipped || [], dup = sk.filter(function (x) { return x.why === 'dup'; });
+        if (dup.length) toast((dup.length === 1 && dup[0].name ? dup[0].name + ' كان' : dup.length + ' كانوا') + ' متسجلين في المحطة دي قبل كده ✓', 4000);
+        else if (sk.length) toast('فيه ' + sk.length + ' تعديل مش من صلاحيتك ومتسجلش', 4000);
         return save().then(function () { return r; });
       });
     }
@@ -458,7 +503,7 @@
   function msgBox(m, kind) { return m ? '<div class="msg ' + (kind || 'err') + '">' + esc(m) + '</div>' : ''; }
 
   function drawSetup(app) {
-    app.innerHTML = '<div class="gate"><img class="logo" src="icon-192.png" alt="">' +
+    app.innerHTML = '<div class="gate">' + logo() + '' +
       '<h1>تجهيز التطبيق</h1><p class="sub">الصق رابط الشيت (Web app اللي بيخلص بـ /exec)</p>' +
       '<div class="card"><label class="f">الرابط</label><input class="t ltr" id="api" style="display:block;width:100%" dir="ltr" placeholder="https://script.google.com/macros/s/…/exec">' +
       '<button class="btn" id="saveApi">حفظ</button>' + msgBox(UI.msg) +
@@ -474,7 +519,7 @@
   }
 
   function drawLogin(app) {
-    app.innerHTML = '<div class="gate"><img class="logo" src="icon-192.png" alt="">' +
+    app.innerHTML = '<div class="gate">' + logo() + '' +
       '<h1>تطبيق الخدام</h1><p class="sub">أول مرة بس محتاج نت</p>' +
       '<div class="card">' +
       '<label class="f" for="user">موبايلك أو كودك</label>' +
@@ -501,7 +546,7 @@
     var keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(function (k) {
       return k === '' ? '<span></span>' : '<button data-k="' + k + '"' + (UI.busy ? ' disabled' : '') + '>' + k + '</button>';
     }).join('');
-    app.innerHTML = '<div class="gate"><img class="logo" src="icon-192.png" alt="">' +
+    app.innerHTML = '<div class="gate">' + logo() + '' +
       '<h1>أهلاً يا ' + esc(META.name || '') + '</h1>' +
       '<p class="sub">' + (UI.busy ? '<span class="ghost"><span class="spinner"></span></span> بيفتح…' : 'اكتب رقمك السري') + '</p>' +
       '<div class="dots">' + dots + '</div>' + msgBox(UI.msg) +
@@ -530,14 +575,18 @@
     if (!S || !S.data) return;
     var me = S.me;
     var scope = me.all ? 'كل الفصول' : (me.classes || []).join('، ');
-    var head = '<div class="top"><div class="who"><b>' + esc(me.name) + '</b><small>' + esc(me.role + ' — ' + scope) + '</small></div>' +
+    var head = '<div class="top"><div class="who"><b>' + (skin() === 'gold' ? crossSvg() : '') + '<span>' + esc(me.name) + '</span></b><small>' + esc(me.role + ' — ' + scope) + '</small></div>' +
       '<button class="sync ' + UI.status + '" id="sync"><i></i><span>' + esc(statusText()) + '</span></button></div>';
-    var tabs = '<nav class="tabs">' + [['search', '🔍', 'بحث'], ['list', '👥', 'الكشف'], ['more', '⚙️', 'المزيد']].map(function (t) {
+    var tabs = '<nav class="tabs">' + [['search', '🔍', 'بحث'], ['att', '✅', 'الحضور'], ['dash', '📊', 'المتابعة'], ['list', '👥', 'الكشف'],
+      ['more', '⚙️', 'المزيد']].map(function (t) {
       return '<button data-tab="' + t[0] + '" class="' + (UI.tab === t[0] ? 'on' : '') + '"><i>' + t[1] + '</i>' + t[2] + '</button>';
     }).join('') + '</nav>';
-    var body = UI.tab === 'list' ? listView() : UI.tab === 'more' ? moreView() : searchView();
-    var focus = keepTab && document.activeElement && document.activeElement.id === 'q';
+    var body = UI.tab === 'list' ? listView() : UI.tab === 'more' ? moreView() : UI.tab === 'att' ? attView()
+      : UI.tab === 'dash' ? dashView() : searchView();
+    var ae = document.activeElement, focus = keepTab && ae && ae.id ? ae.id : '';
+    var y = keepTab ? window.scrollY : 0;
     app.innerHTML = head + '<main>' + body + '</main>' + tabs;
+    if (keepTab) window.scrollTo(0, y);
     $('#sync').onclick = function () { sync(true); };
     $$('.tabs button').forEach(function (b) {
       b.onclick = function () { UI.tab = b.getAttribute('data-tab'); drawMain(app); window.scrollTo(0, 0); };
@@ -546,9 +595,15 @@
       var q = $('#q');
       q.value = UI.q;
       q.oninput = function () { UI.q = q.value; drawResults(); };
-      if (focus) { q.focus(); try { q.setSelectionRange(q.value.length, q.value.length); } catch (e) {} }
       drawResults();
     }
+    if (focus && $('#' + focus)) {
+      var el = $('#' + focus);
+      el.focus();
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {}
+    }
+    if (UI.tab === 'att') bindAtt();
+    if (UI.tab === 'dash') $$('[data-rep]').forEach(function (b) { b.onclick = function () { dayReport(b.getAttribute('data-rep')); }; });
     if (UI.tab === 'list') bindList();
     if (UI.tab === 'more') bindMore();
     app.onclick = function (e) {
@@ -644,8 +699,12 @@
       '<p class="muted">آخر مزامنة: ' + esc(S.lastSync ? timeLabel(S.lastSync) : '—') + (n ? ' · ' + n + ' تعديل مستني' : '') + '</p>' +
       '<button class="btn" id="syncNow">🔄 زامن دلوقتي</button>' +
       '<button class="btn ghost" id="lockNow">🔒 اقفل دلوقتي</button></div>' +
+      (me.admin ? '<div class="card"><h2>👥 الخدام</h2><p class="muted">ضيف خادم، حدد فصوله وصلاحيته، وغيّر رقمه السري أو وقّفه.</p>' +
+        '<button class="btn" id="srv">إدارة الخدام</button></div>' : '') +
       (me.admin ? '<div class="card"><h2>📥 استيراد كشف</h2><p class="muted">ملف Excel أو CSV لأي فصل — البرنامج بيفهم الأعمدة من اسمها.</p>' +
         '<button class="btn gold" id="imp">اختار ملف</button></div>' : '') +
+      '<div class="card"><h2>🎨 الشكل</h2><div class="skin"><button data-skin="gold" class="' + (skin() === 'gold' ? 'on' : '') + '">✝️ دهبي بالصلبان</button>' +
+      '<button data-skin="plain" class="' + (skin() === 'plain' ? 'on' : '') + '">عادي</button></div></div>' +
       (standalone ? '' : '<div class="card"><h2>📲 حطه على الشاشة الرئيسية</h2>' +
         (installEvt ? '<button class="btn" id="inst">تسطيب على الموبايل</button>' : '') +
         '<div class="tip"><b>أندرويد (Chrome):</b> ⋮ ← «إضافة إلى الشاشة الرئيسية».<br><b>آيفون (Safari):</b> زرار المشاركة ⬆️ ← «إضافة إلى الشاشة الرئيسية».<br>' +
@@ -659,12 +718,454 @@
     $('#syncNow').onclick = function () { sync(true); };
     $('#lockNow').onclick = lock;
     if ($('#imp')) $('#imp').onclick = openImport;
+    if ($('#srv')) $('#srv').onclick = openServants;
+    $$('.skin [data-skin]').forEach(function (b) {
+      b.onclick = function () {
+        var v = b.getAttribute('data-skin');
+        document.documentElement.setAttribute('data-skin', v);
+        try { localStorage.setItem('khedma_skin', v); } catch (e) {}
+        drawMain($('#app'));
+      };
+    });
     if ($('#inst')) $('#inst').onclick = function () { installEvt.prompt(); installEvt = null; };
     $('#logout').onclick = function () {
       var n = S.queue.length;
       if (!confirm(n ? 'فيه ' + n + ' تعديل لسه متبعتش وهيضيع. متأكد؟' : 'هتخرج وتتمسح البيانات من الموبايل ده. متأكد؟')) return;
       wipe('logout');
     };
+  }
+
+  /* ═════════ الحضور والنقط أثناء الخدمة (شغال من غير نت) ═════════ */
+  var syncTimer = null;
+  function soon() { clearTimeout(syncTimer); syncTimer = setTimeout(function () { sync(); }, 2500); }
+  function redraw() { drawMain($('#app'), true); }
+  function chip() { setStatus(UI.status === 'run' ? 'run' : navigator.onLine ? (UI.status === 'err' ? 'err' : 'ok') : 'off', UI.statusMsg); }
+  function stationOf(code) { return (S.data.stations || []).filter(function (s) { return s.code === code; })[0] || null; }
+  function todayLabel() { var d = new Date(); return 'النهارده ' + d.getDate() + '/' + (d.getMonth() + 1); }
+  function fmtPts(v) { return v > 0 ? '+' + v : '−' + Math.abs(v); }
+
+  function attView() {
+    var sts = S.data.stations || [];
+    if (!sts.length) return '<div class="empty"><span class="big">🚉</span>مفيش محطات — زوّدها في شيت «المحطات»</div>';
+    if (!UI.st || !stationOf(UI.st)) UI.st = (sts.filter(function (s) { return s.open; })[0] || sts[0]).code;
+    var classes = S.data.classes || [];
+    if (!UI.acls || classes.indexOf(UI.acls) < 0) UI.acls = classes[0] || '';
+    UI.sel = UI.sel || {};
+    if (UI.pv == null) UI.pv = 1;
+    var pts = UI.amode === 'pts';
+    var list = classList();
+    var here = list.filter(function (d) { return d.td.indexOf(UI.st) >= 0; }).length;
+    return '<div class="chips">' + sts.map(function (s) {
+      return '<button class="chip' + (s.code === UI.st ? ' on' : '') + (s.open ? '' : ' dim') + '" data-st="' + esc(s.code) + '">' + esc(s.icon + ' ' + s.name) + '</button>';
+    }).join('') + '</div>' +
+      (classes.length > 1 ? '<div class="chips">' + classes.map(function (c) {
+        return '<button class="chip' + (c === UI.acls ? ' on' : '') + '" data-acls="' + esc(c) + '">' + esc(c) + '</button>';
+      }).join('') + '</div>' : '') +
+      '<div class="seg"><button data-mode="att" class="' + (pts ? '' : 'on') + '">✅ الحضور</button><button data-mode="pts" class="' + (pts ? 'on' : '') + '">⭐ النقط</button></div>' +
+      '<div class="list-head"><b id="ahead">' + (pts ? 'اختار الشمامسة وبعدين النقط' : 'حاضر ' + here + ' من ' + list.length) + '</b><span class="muted">' + esc(todayLabel()) + '</span></div>' +
+      (pts ? '' : '<div class="tools">' + (nextStation() && here ? '<button class="btn ghost" id="moveNext">➡️ نقل الحاضرين (' + here + ') لـ ' + esc(nextStation().name) + '</button>' : '') +
+        '<button class="btn ghost" id="report">📸 كشف النهارده (صورة)</button></div>') +
+      '<div class="search"><input class="t" id="af" type="search" autocomplete="off" placeholder="دوّر في الفصل" value="' + esc(UI.af || '') + '"></div>' +
+      '<div class="res" id="alist">' + attRows(pts) + '</div>' + (pts ? ptsBar() : '');
+  }
+  function classList() {
+    return S.data.deacons.filter(function (d) { return !UI.acls || d.cls === UI.acls; })
+      .sort(function (a, b) { return a.name.localeCompare(b.name, 'ar'); });
+  }
+  function attRows(pts) {
+    var f = norm(UI.af || '');
+    var list = classList().filter(function (d) { return !f || d._keys.some(function (k) { return k.indexOf(f) >= 0; }); });
+    if (!list.length) return '<div class="empty">مفيش حد</div>';
+    return list.map(function (d) {
+      var on = pts ? !!UI.sel[d.id] : d.td.indexOf(UI.st) >= 0;
+      var info = [d.id];
+      if (d.tp) info.push((d.tp > 0 ? '+' : '') + d.tp + ' النهارده');
+      if (d.miss >= 2) info.push('⚠️ غايب ' + d.miss + ' مرات');
+      return '<button class="row arow' + (on ? (pts ? ' sel' : ' on') : '') + '" data-a="' + esc(d.id) + '"><span class="ck">' + (on ? (pts ? '⭐' : '✓') : '') + '</span>' +
+        '<span class="tx"><b>' + esc(d.name) + '</b><small>' + esc(info.join(' · ')) + '</small></span>' +
+        (!pts && d._pa[UI.st] ? '<em class="pend">مستني</em>' : '') + '</button>';
+    }).join('');
+  }
+  function ptsBar() {
+    var n = Object.keys(UI.sel).length, sts = S.data.stations || [];
+    if (!UI.preason) UI.preason = UI.st;
+    return '<div class="pbar"><div class="pb1"><b>اخترت ' + n + '</b>' +
+      (n ? '<button class="lnk" id="selNone">إلغاء الاختيار</button>' : '<button class="lnk" id="selAll">اختار الكل</button>') + '</div>' +
+      '<div class="pb2">' + [1, 2, 3, 5, 10, -1, -2].map(function (v) {
+        return '<button class="pv' + (UI.pv === v ? ' on' : '') + (v < 0 ? ' neg' : '') + '" data-pv="' + v + '">' + fmtPts(v) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="pb3"><select class="t" id="preason">' + sts.map(function (s) {
+        return '<option value="' + esc(s.code) + '"' + (UI.preason === s.code ? ' selected' : '') + '>' + esc(s.icon + ' ' + s.name) + '</option>';
+      }).join('') + '<option value="manual"' + (UI.preason === 'manual' ? ' selected' : '') + '>⭐ نقط إضافية</option></select>' +
+      '<input class="t" id="pnote" placeholder="السبب (مثلاً: حفظ اللحن)" value="' + esc(UI.pnote || '') + '"></div>' +
+      '<button class="btn gold" id="padd"' + (n ? '' : ' disabled') + '>' + (n ? 'إضافة ' + fmtPts(UI.pv) + ' لـ ' + n + (n === 1 ? ' شماس' : ' شمامسة') : 'اختار شمامسة الأول') + '</button></div>';
+  }
+  function bindAtt() {
+    $$('[data-st]').forEach(function (b) { b.onclick = function () { UI.st = b.getAttribute('data-st'); UI.preason = UI.st; drawMain($('#app')); }; });
+    $$('[data-acls]').forEach(function (b) { b.onclick = function () { UI.acls = b.getAttribute('data-acls'); UI.sel = {}; drawMain($('#app')); }; });
+    $$('[data-mode]').forEach(function (b) { b.onclick = function () { UI.amode = b.getAttribute('data-mode'); drawMain($('#app')); }; });
+    var af = $('#af');
+    if (af) af.oninput = function () { UI.af = af.value; $('#alist').innerHTML = attRows(UI.amode === 'pts'); };
+    $('#alist').onclick = function (e) {
+      var r = e.target.closest('[data-a]');
+      if (!r) return;
+      var id = r.getAttribute('data-a');
+      if (UI.amode === 'pts') { if (UI.sel[id]) delete UI.sel[id]; else UI.sel[id] = 1; redraw(); return; }
+      toggleAtt(id);
+    };
+    $$('[data-pv]').forEach(function (b) { b.onclick = function () { UI.pv = Number(b.getAttribute('data-pv')); redraw(); }; });
+    if ($('#preason')) $('#preason').onchange = function () { UI.preason = this.value; };
+    if ($('#pnote')) $('#pnote').oninput = function () { UI.pnote = this.value; };
+    if ($('#selAll')) $('#selAll').onclick = function () { classList().forEach(function (d) { UI.sel[d.id] = 1; }); redraw(); };
+    if ($('#selNone')) $('#selNone').onclick = function () { UI.sel = {}; redraw(); };
+    if ($('#padd')) $('#padd').onclick = addPoints;
+    if ($('#moveNext')) $('#moveNext').onclick = moveToNext;
+    if ($('#report')) $('#report').onclick = function () { dayReport(UI.acls); };
+  }
+  function nextStation() {
+    var sts = S.data.stations || [], i = sts.findIndex(function (s) { return s.code === UI.st; });
+    return i >= 0 && i < sts.length - 1 ? sts[i + 1] : null;
+  }
+  /** كل اللي حاضر في المحطة دي يتسجل في المحطة اللي بعدها (اللي متسجلش فيها لسه) */
+  function moveToNext() {
+    var nx = nextStation(), cur = stationOf(UI.st), day = localDay(), t = Date.now();
+    if (!nx || !cur) return;
+    var list = classList().filter(function (d) { return d.td.indexOf(cur.code) >= 0 && d.td.indexOf(nx.code) < 0; });
+    if (!list.length) { UI.st = nx.code; UI.preason = nx.code; redraw(); toast('كلهم متسجلين في ' + nx.name + ' خلاص'); return; }
+    if (!confirm('هسجّل ' + list.length + ' حاضرين في «' + nx.name + '». تمام؟')) return;
+    list.forEach(function (d) {
+      var pu = S.queue.findIndex(function (q) { return q.type === 'unatt' && q.id === d.id && q.st === nx.code && q.day === day; });
+      if (pu >= 0) S.queue.splice(pu, 1);
+      else S.queue.push({ type: 'att', uid: uid(), t: t, id: d.id, st: nx.code, day: day });
+    });
+    UI.st = nx.code;
+    UI.preason = nx.code;
+    prep();
+    redraw();
+    chip();
+    toast('✓ ' + list.length + ' اتنقلوا لـ ' + nx.name + ' — لو حد مش موجود دوس على اسمه يتشال');
+    save().then(soon);
+  }
+
+  /* ═════════ كشف النهارده كصورة (بتشتغل من غير نت) ═════════ */
+  function clockOf(t) { var d = new Date(t), h = d.getHours(); return ((h % 12) || 12) + ':' + ('0' + d.getMinutes()).slice(-2) + (h < 12 ? ' ص' : ' م'); }
+  function fitText(ctx, txt, w) {
+    txt = String(txt);
+    if (ctx.measureText(txt).width <= w) return txt;
+    while (txt.length > 1 && ctx.measureText(txt + '…').width > w) txt = txt.slice(0, -1);
+    return txt + '…';
+  }
+  function dayReport(cls) {
+    var sts = S.data.stations || [], stBy = {};
+    sts.forEach(function (s, i) { stBy[s.code] = s; s._i = i; });
+    var mem = S.data.deacons.filter(function (d) { return !cls || d.cls === cls; });
+    var came = mem.filter(function (d) { return d.tl.length; })
+      .sort(function (a, b) { return a.tl[0][1] - b.tl[0][1] || a.name.localeCompare(b.name, 'ar'); });
+    var away = mem.filter(function (d) { return !d.tl.length; }).sort(function (a, b) { return a.name.localeCompare(b.name, 'ar'); });
+    if (!came.length) return toast('لسه محدش متسجل حضوره النهارده' + (cls ? ' في ' + cls : ''));
+    var fam = getComputedStyle(document.body).fontFamily;
+    var go = function () {
+      var W = 1080, P = 40, RH = 66, HEAD = 270, now = new Date();
+      var date = ['الأحد', 'الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت'][now.getDay()] + ' ' + now.getDate() + '/' + (now.getMonth() + 1) + '/' + now.getFullYear();
+      var totalPts = came.reduce(function (a, d) { return a + (d.tp || 0); }, 0);
+      var c = document.createElement('canvas'), ctx = c.getContext('2d');
+      ctx.font = '700 28px ' + fam;
+      var awayLines = [], line = '';
+      away.forEach(function (d) {
+        var piece = (line ? '، ' : '') + d.name;
+        if (ctx.measureText(line + piece).width > W - 2 * P - 20) { awayLines.push(line); line = d.name; } else line += piece;
+      });
+      if (line) awayLines.push(line);
+      var H = HEAD + 70 + came.length * RH + (away.length ? 90 + awayLines.length * 44 : 0) + 90;
+      c.width = W; c.height = H;
+      ctx.direction = 'rtl';
+      ctx.fillStyle = '#F3F5F9'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#1F2A44'; ctx.fillRect(0, 0, W, 200);
+      if (skin() === 'gold') {
+        ctx.save();
+        ctx.globalAlpha = 0.16;
+        for (var py = 18; py < 200; py += 36) for (var px = (py / 36) % 2 ? 54 : 18; px < W; px += 72) drawCross(ctx, px, py, 11, '#D9A93F', false);
+        ctx.restore();
+        var gl = ctx.createLinearGradient(0, 0, W, 0);
+        gl.addColorStop(0, '#9E7218'); gl.addColorStop(0.3, '#FCEBB0'); gl.addColorStop(0.6, '#E2B44A'); gl.addColorStop(1, '#9E7218');
+        ctx.fillStyle = gl; ctx.fillRect(0, 196, W, 8);
+        drawCross(ctx, P + 60, 100, 62, 'gold', true);
+      } else { ctx.fillStyle = '#F5B82E'; ctx.fillRect(0, 196, W, 8); }
+      ctx.textAlign = 'right'; ctx.fillStyle = '#FFFFFF';
+      ctx.font = '900 54px ' + fam; ctx.fillText('كشف الحضور' + (cls ? ' — ' + cls : ''), W - P, 92);
+      ctx.font = '700 30px ' + fam; ctx.fillStyle = 'rgba(255,255,255,.8)';
+      ctx.fillText(date + (S.data.place ? '  ·  ' + S.data.place : ''), W - P, 150);
+      // ملخص
+      var chips = ['حضر ' + came.length + ' من ' + mem.length, 'غاب ' + away.length, 'مجموع النقط ' + totalPts];
+      ctx.font = '800 28px ' + fam;
+      var x = W - P;
+      chips.forEach(function (t, i) {
+        var w = ctx.measureText(t).width + 40;
+        ctx.fillStyle = i === 0 ? '#E8F6EC' : i === 1 ? '#FDECEC' : '#FFF4D6';
+        roundRect(ctx, x - w, 222, w, 50, 25); ctx.fill();
+        ctx.fillStyle = i === 0 ? '#1E7A3B' : i === 1 ? '#B42318' : '#8A5A00';
+        ctx.fillText(t, x - 20, 257);
+        x -= w + 14;
+      });
+      // عناوين الجدول
+      var cols = { n: W - P, name: W - P - 60, first: 560, sts: 285, pts: P + 10 };
+      var y = HEAD + 30;
+      ctx.font = '800 24px ' + fam; ctx.fillStyle = '#6B7385';
+      ctx.fillText('#', cols.n, y + 20); ctx.fillText('الاسم', cols.name, y + 20); ctx.fillText('أول محطة', cols.first, y + 20);
+      ctx.fillText('المحطات', cols.sts, y + 20); ctx.textAlign = 'left'; ctx.fillText('النقط', cols.pts, y + 20); ctx.textAlign = 'right';
+      y += 40;
+      came.forEach(function (d, i) {
+        var top = y + i * RH;
+        ctx.fillStyle = i % 2 ? '#FFFFFF' : '#EEF2F8';
+        roundRect(ctx, P - 10, top, W - 2 * P + 20, RH - 6, 14); ctx.fill();
+        var mid = top + RH / 2 + 7;
+        ctx.fillStyle = '#9AA3B5'; ctx.font = '700 24px ' + fam; ctx.fillText(String(i + 1), cols.n, mid);
+        ctx.fillStyle = '#18202F'; ctx.font = '800 29px ' + fam; ctx.fillText(fitText(ctx, d.name, cols.name - cols.first - 24), cols.name, mid);
+        var f = stBy[d.tl[0][0]];
+        ctx.font = '700 23px ' + fam; ctx.fillStyle = '#2C3B5E';
+        ctx.fillText(fitText(ctx, (f ? f.icon + ' ' + f.name.replace(/^محطة\s+/, '') : d.tl[0][0]), 255), cols.first, mid - 8);
+        ctx.fillStyle = '#6B7385'; ctx.font = '700 19px ' + fam; ctx.fillText(clockOf(d.tl[0][1]), cols.first, mid + 18);
+        ctx.font = '23px ' + fam;
+        var icons = d.tl.map(function (e) { return (stBy[e[0]] || {}).icon || '•'; }).join(' ');
+        ctx.fillStyle = '#18202F'; ctx.fillText(fitText(ctx, icons, 170), cols.sts, mid);
+        ctx.direction = 'ltr'; ctx.textAlign = 'left'; ctx.font = '900 30px ' + fam;
+        ctx.fillStyle = d.tp > 0 ? '#1E7A3B' : d.tp < 0 ? '#B42318' : '#9AA3B5';
+        ctx.fillText((d.tp > 0 ? '+' : '') + (d.tp || 0), cols.pts, mid);
+        ctx.direction = 'rtl'; ctx.textAlign = 'right';
+      });
+      y += came.length * RH + 30;
+      if (away.length) {
+        ctx.fillStyle = '#B42318'; ctx.font = '900 30px ' + fam; ctx.fillText('غايبين النهارده (' + away.length + ')', W - P, y + 30);
+        ctx.fillStyle = '#18202F'; ctx.font = '700 28px ' + fam;
+        awayLines.forEach(function (l, i) { ctx.fillText(l, W - P, y + 80 + i * 44); });
+        y += 90 + awayLines.length * 44;
+      }
+      ctx.fillStyle = '#9AA3B5'; ctx.font = '700 22px ' + fam;
+      ctx.fillText('اتعمل من تطبيق الخدام ' + clockOf(now.getTime()) + ' — اللي مستني يتبعت محسوب', W - P, H - 36);
+      c.toBlob(function (blob) { showReport(blob, 'كشف-' + (cls || 'الكل') + '-' + now.getDate() + '-' + (now.getMonth() + 1) + '.png'); }, 'image/png');
+    };
+    (document.fonts && document.fonts.load ? Promise.all(['700 28px Cairo', '800 28px Cairo', '900 28px Cairo'].map(function (f) { return document.fonts.load(f); })) : Promise.resolve())
+      .then(go, go);
+  }
+  var ARM = null;
+  /** صليب قبطي (نفس اللي في الشكل الدهبي) — s = نص العرض */
+  function drawCross(ctx, cx, cy, s, fill, ring) {
+    if (!ARM && window.Path2D) ARM = new Path2D('M-5.5 -4 L-12 -31 Q0 -34.5 12 -31 L5.5 -4 Z');
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s / 42, s / 42);
+    if (fill === 'gold') {                              // التدرّج الدهبي بإحداثيات الصليب نفسه
+      fill = ctx.createLinearGradient(-42, -42, 42, 42);
+      fill.addColorStop(0, '#FCEBB0'); fill.addColorStop(0.45, '#E2B44A'); fill.addColorStop(1, '#9E7218');
+    }
+    ctx.fillStyle = fill;
+    for (var r = 0; r < 4; r++) {
+      if (ARM) ctx.fill(ARM);
+      [[0, -37.5, 4.6], [-11.5, -34, 4.1], [11.5, -34, 4.1]].forEach(function (k) { ctx.beginPath(); ctx.arc(k[0], k[1], k[2], 0, 7); ctx.fill(); });
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.beginPath(); ctx.arc(0, 0, 9.5, 0, 7); ctx.fill();
+    if (ring) {
+      ctx.fillStyle = '#1F2A44'; ctx.beginPath(); ctx.arc(0, 0, 5.6, 0, 7); ctx.fill();
+      ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(0, 0, 2.6, 0, 7); ctx.fill();
+    }
+    ctx.restore();
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function showReport(blob, name) {
+    var url = URL.createObjectURL(blob);
+    var file = null;
+    try { file = new File([blob], name, { type: 'image/png' }); } catch (e) {}
+    var canShare = file && navigator.canShare && navigator.canShare({ files: [file] });
+    var s = openSheet('<div class="phead"><button class="x" aria-label="قفل">✕</button><h3>📸 كشف النهارده</h3></div><div class="pbody">' +
+      '<img src="' + url + '" alt="" style="width:100%;border-radius:14px;display:block;box-shadow:0 4px 16px rgba(0,0,0,.12)">' +
+      (canShare ? '<button class="btn gold" id="rShare">مشاركة (واتساب وغيره)</button>' : '') +
+      '<a class="btn' + (canShare ? ' ghost' : '') + '" id="rSave" style="text-decoration:none" href="' + url + '" download="' + esc(name) + '">⬇️ حفظ الصورة</a></div>');
+    if ($('#rShare', s)) $('#rShare', s).onclick = function () {
+      navigator.share({ files: [file], title: name }).catch(function () {});
+    };
+  }
+  function toggleAtt(id) {
+    var d = S._byId[id], st = stationOf(UI.st), day = localDay();
+    if (!d || !st) return;
+    var same = function (type) {
+      return S.queue.findIndex(function (q) { return q.type === type && q.id === id && q.st === st.code && q.day === day; });
+    };
+    var pa = same('att'), pu = same('unatt');
+    if (pa >= 0) S.queue.splice(pa, 1);                                 // لسه متبعتش — يتشال من غير ما يروح الشيت
+    else if (pu >= 0) S.queue.splice(pu, 1);                            // رجّعناه تاني
+    else if (d.td.indexOf(st.code) >= 0) {
+      if (!confirm('إلغاء حضور ' + d.name + ' في ' + st.name + '؟')) return;
+      S.queue.push({ type: 'unatt', uid: uid(), t: Date.now(), id: id, st: st.code, day: day });
+    } else {
+      S.queue.push({ type: 'att', uid: uid(), t: Date.now(), id: id, st: st.code, day: day });
+    }
+    prep();
+    redraw();
+    chip();
+    save().then(soon);
+  }
+  function addPoints() {
+    var ids = Object.keys(UI.sel), pv = UI.pv || 1;
+    if (!ids.length) return;
+    if (pv < 0 && !confirm('خصم ' + Math.abs(pv) + ' من ' + ids.length + (ids.length === 1 ? ' شماس' : ' شمامسة') + '؟')) return;
+    var reason = ($('#preason') || {}).value || 'manual', note = String(($('#pnote') || {}).value || '').trim();
+    S.queue.push({ type: 'pts', uid: uid(), t: Date.now(), day: localDay(), ids: ids, pts: pv, reason: reason, note: note });
+    UI.sel = {};
+    UI.pnote = '';
+    prep();
+    redraw();
+    toast(fmtPts(pv) + ' لـ ' + ids.length + (ids.length === 1 ? ' شماس' : ' شمامسة') + (navigator.onLine ? ' ✓' : ' — هيتبعت أول ما يبقى فيه نت'));
+    chip();
+    save().then(soon);
+  }
+
+  /* ═════════ المتابعة: الحضور والغياب لكل فصل ═════════ */
+  function tone(p) { return p == null ? '' : p >= 75 ? 'good' : p >= 50 ? 'mid' : 'low'; }
+  function dashView() {
+    var stats = S.data.stats || [];
+    if (!stats.length) return '<div class="empty"><span class="big">📊</span>لسه مفيش فصول</div>';
+    var byCls = {};
+    S.data.deacons.forEach(function (d) { (byCls[d.cls] || (byCls[d.cls] = [])).push(d); });
+    var total = 0, wsum = 0, wn = 0, liveAll = 0, absAll = 0;
+    var cards = stats.map(function (c) {
+      var mem = byCls[c.cls] || [];
+      var live = mem.filter(function (d) { return d.td.length; }).length;
+      var abs = mem.filter(function (d) { return d.sv && d.miss >= 1; }).sort(function (a, b) { return b.miss - a.miss || a.name.localeCompare(b.name, 'ar'); });
+      var rep = abs.filter(function (d) { return d.miss >= 2; });
+      var last = c.days[c.days.length - 1], max = Math.max(1, c.size);
+      total += c.size; liveAll += live; absAll += rep.length;
+      if (c.pct != null) { wsum += c.pct * c.size; wn += c.size; }
+      return '<div class="card dcls"><div class="dh"><b>' + esc(c.cls) + '</b><span class="pct ' + tone(c.pct) + '">' + (c.pct == null ? '—' : c.pct + '%') + '</span></div>' +
+        '<div class="bar"><i style="width:' + (c.pct || 0) + '%"></i></div>' +
+        '<p class="muted">' + c.size + ' شماس · ' + (c.pct == null ? 'لسه مفيش خدمات متسجلة' : 'متوسط الحضور في ' + c.days.length + (c.days.length === 1 ? ' خدمة' : ' خدمات') + (c.days.length >= 10 ? ' (آخر 10)' : '')) + '</p>' +
+        (c.days.length ? '<div class="spark">' + c.days.map(function (x) {
+          return '<span title="' + esc(showDate(x.d) + ': ' + x.n) + '"><em>' + x.n + '</em><i style="height:' + Math.max(4, Math.round(100 * x.n / max)) + '%"></i><small>' +
+            esc(x.d.slice(8, 10).replace(/^0/, '') + '/' + x.d.slice(5, 7).replace(/^0/, '')) + '</small></span>';
+        }).join('') + '</div>' : '') +
+        (last ? '<p>آخر خدمة ' + esc(showDate(last.d)) + ': حضر <b>' + last.n + '</b> من ' + c.size + ' (' + Math.round(100 * last.n / max) + '%)</p>' : '') +
+        (live ? '<p>🟢 النهارده لحد دلوقتي: <b>' + live + '</b> <button class="lnk" data-rep="' + esc(c.cls) + '">📸 كشف النهارده</button></p>' : '') +
+        (rep.length ? '<details open><summary>⚠️ غايبين مرتين أو أكتر ورا بعض (' + rep.length + ')</summary>' +
+          rep.map(function (d) { return rowHtml(d, 'غايب ' + d.miss + ' مرات'); }).join('') + '</details>' : '') +
+        (abs.length ? '<details><summary>غايبين آخر خدمة (' + abs.length + ')</summary>' + abs.map(function (d) { return rowHtml(d); }).join('') + '</details>'
+          : last ? '<p class="muted">✓ كله حضر آخر خدمة</p>' : '') +
+        '</div>';
+    });
+    var head = stats.length > 1 ? '<div class="card"><h2>📊 كل الفصول</h2><div class="stats">' +
+      '<div><b>' + total + '</b><small>شماس</small></div>' +
+      '<div><b class="' + tone(wn ? Math.round(wsum / wn) : null) + '">' + (wn ? Math.round(wsum / wn) + '%' : '—') + '</b><small>متوسط الحضور</small></div>' +
+      '<div><b>' + (liveAll || absAll) + '</b><small>' + (liveAll ? 'حاضرين النهارده' : 'محتاجين افتقاد') + '</small></div></div></div>' : '';
+    return head + cards.join('') + '<p class="muted" style="margin:10px 4px">الحضور بيتحسب من أيام خدمة كل فصل (يوم حضر فيه 2 على الأقل من الفصل). اضغط على أي اسم عشان تكلّمه.</p>';
+  }
+
+  /* ═════════ إدارة الخدام (الأدمن — محتاجة نت) ═════════ */
+  var SV = [];
+  function randPin() { var a = crypto.getRandomValues(new Uint32Array(1))[0]; return String(100000 + (a % 900000)); }
+  function clsText(c) { return !c || !c.length ? '—' : c.indexOf('*') >= 0 ? 'كل الفصول' : c.join('، '); }
+  function openServants() {
+    if (!navigator.onLine) return toast('إدارة الخدام محتاجة نت');
+    var s = openSheet('<div class="phead"><button class="x" aria-label="قفل">✕</button><h3>👥 الخدام</h3></div>' +
+      '<div class="pbody" id="svBody"><div class="empty"><span class="ghost"><span class="spinner"></span></span> بيحمّل…</div></div>');
+    call('srv.list', { token: S.token }).then(function (r) {
+      if (!r.ok) { if (r.error === 'revoked') return wipe('revoked'); $('#svBody', s).innerHTML = msgBox(errText(r)); return; }
+      SV = r.servants || [];
+      drawServants(s);
+    });
+  }
+  function drawServants(s) {
+    var box = $('#svBody', s);
+    if (!box) return;
+    box.innerHTML = '<button class="btn gold" id="svNew" style="margin-top:0">➕ خادم جديد</button>' +
+      '<div class="res" style="margin-top:12px">' + SV.map(function (v) {
+        return '<button class="row" data-sv="' + esc(v.id) + '"><span class="av" style="background:' + (v.suspended ? '#9AA3B5' : hue(v.role + v.id)) + '">' + esc(v.name.slice(0, 1)) + '</span>' +
+          '<span class="tx"><b>' + esc(v.name) + (v.me ? ' (إنت)' : '') + '</b><small>' + esc(v.role + ' · ' + clsText(v.classes)) + ' · <span class="ltr">' + esc(v.phone) + '</span>' +
+          (v.last ? ' · آخر دخول ' + esc(v.last) : '') + '</small></span>' +
+          (v.suspended ? '<span class="flags"><em class="pend" style="background:#FDECEC;color:#B42318">موقوف</em></span>' : '') + '</button>';
+      }).join('') + '</div>';
+    $('#svNew', s).onclick = function () { svForm(s, null); };
+    $$('[data-sv]', s).forEach(function (b) {
+      b.onclick = function () { svForm(s, SV.filter(function (v) { return v.id === b.getAttribute('data-sv'); })[0]); };
+    });
+  }
+  function svForm(s, v) {
+    var isNew = !v;
+    v = v || { name: '', phone: '', role: 'خادم', classes: [], pin: randPin(), suspended: false };
+    var sel = {};
+    (v.classes || []).forEach(function (c) { sel[c] = 1; });
+    var classes = (S.data.classes || []).slice();
+    (v.classes || []).forEach(function (c) { if (c !== '*' && classes.indexOf(c) < 0) classes.push(c); });
+    var box = $('#svBody', s);
+    box.innerHTML = '<button class="lnk" id="svBack">→ رجوع لقايمة الخدام</button><div class="card" style="margin-top:8px">' +
+      '<h2>' + (isNew ? '➕ خادم جديد' : '✏️ ' + esc(v.name)) + '</h2>' +
+      '<label class="f">الاسم</label><input class="t" id="svName" style="display:block;width:100%" value="' + esc(v.name) + '">' +
+      '<label class="f">موبايله (بيدخل بيه)</label><input class="t ltr" id="svPhone" dir="ltr" inputmode="tel" style="display:block;width:100%" value="' + esc(v.phone) + '" placeholder="01xxxxxxxxx">' +
+      '<label class="f">الصلاحية</label><select class="t" id="svRole">' + ['خادم', 'مشرف', 'أدمن'].map(function (r) {
+        return '<option' + (v.role === r ? ' selected' : '') + '>' + r + '</option>';
+      }).join('') + '</select>' +
+      '<p class="muted" style="margin-top:4px">خادم = فصوله بس · مشرف = فصوله (أو كل الفصول) ويعدّل الأسماء · أدمن = كل حاجة + الخدام والاستيراد</p>' +
+      '<label class="f">الفصول</label><div class="chips wrap" id="svCls">' +
+      '<button class="chip' + (sel['*'] ? ' on' : '') + '" data-c="*">كل الفصول</button>' +
+      classes.map(function (c) { return '<button class="chip' + (sel[c] ? ' on' : '') + '" data-c="' + esc(c) + '">' + esc(c) + '</button>'; }).join('') + '</div>' +
+      '<label class="f">الرقم السري (6 أرقام)</label><div style="display:flex;gap:8px"><input class="t pin" id="svPin" inputmode="numeric" maxlength="12" style="flex:1;letter-spacing:6px" value="' + esc(v.pin) + '">' +
+      '<button class="btn ghost" type="button" id="svDice" style="width:auto;margin:0;padding:0 16px" title="رقم جديد">🎲</button></div>' +
+      (isNew ? '' : '<label class="opt2"><input type="checkbox" id="svStop"' + (v.suspended ? ' checked' : '') + '> موقوف (بيخرج من التطبيق وبياناته تتمسح من موبايله)</label>') +
+      (isNew ? '' : '<div class="tip">لو غيّرت رقمه السري أو وقّفته، هيخرج من التطبيق على موبايله أول ما يلقط نت، وأي حاجة كانت مستنية عنده مش هتتبعت.</div>') +
+      '<button class="btn" id="svSave">' + (isNew ? 'إضافة الخادم' : 'حفظ') + '</button><div id="svMsg"></div></div>';
+    $('#svBack', s).onclick = function () { drawServants(s); };
+    $('#svDice', s).onclick = function () { $('#svPin', s).value = randPin(); };
+    $$('#svCls [data-c]', s).forEach(function (b) {
+      b.onclick = function () {
+        var c = b.getAttribute('data-c');
+        if (c === '*') { sel = sel['*'] ? {} : { '*': 1 }; }
+        else { delete sel['*']; if (sel[c]) delete sel[c]; else sel[c] = 1; }
+        $$('#svCls [data-c]', s).forEach(function (x) { x.classList.toggle('on', !!sel[x.getAttribute('data-c')]); });
+      };
+    });
+    $('#svSave', s).onclick = function () {
+      var btn = this;
+      var body = {
+        id: v.id || '', name: $('#svName', s).value.trim(), phone: normPhone($('#svPhone', s).value), role: $('#svRole', s).value,
+        classes: Object.keys(sel), pin: toLatin($('#svPin', s).value.trim()), suspended: !!($('#svStop', s) && $('#svStop', s).checked)
+      };
+      if (!/^\d{6,12}$/.test(body.pin)) { $('#svMsg', s).innerHTML = msgBox('الرقم السري لازم 6 أرقام أو أكتر'); return; }
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> بيحفظ…';
+      call('srv.save', { token: S.token, servant: body }).then(function (r) {
+        btn.disabled = false;
+        btn.textContent = isNew ? 'إضافة الخادم' : 'حفظ';
+        if (!r.ok) { if (r.error === 'revoked') return wipe('revoked'); $('#svMsg', s).innerHTML = msgBox(errText(r)); return; }
+        var x = r.servant, i = SV.findIndex(function (y) { return y.id === x.id; });
+        x.me = x.id === S.me.id;
+        x.last = i >= 0 ? SV[i].last : '';
+        if (i >= 0) SV[i] = x; else SV.push(x);
+        svDone(s, x, isNew || x.pin !== v.pin);
+        if (x.me) sync();
+      });
+    };
+  }
+  function svDone(s, x, showPin) {
+    var link = location.origin + location.pathname;
+    var msg = 'أهلاً يا ' + x.name + ' 👋\nده تطبيق الخدام: ' + link + '\nادخل بموبايلك ' + x.phone + ' والرقم السري: ' + x.pin +
+      '\nوبعد ما تدخل حطه على الشاشة الرئيسية عشان يشتغل من غير نت.';
+    $('#svBody', s).innerHTML = '<div class="card"><h2>اتحفظ ✓</h2><p><b>' + esc(x.name) + '</b> — ' + esc(x.role + ' · ' + clsText(x.classes)) + (x.suspended ? ' — موقوف' : '') + '</p>' +
+      (showPin && !x.suspended ? '<div class="tip">الرقم السري: <b class="ltr" style="font-size:20px;letter-spacing:4px">' + esc(x.pin) + '</b><br>ابعتهوله في رسالة خاصة.</div>' +
+        (waLink(x.phone) ? '<a class="btn" style="text-decoration:none;background:#1FA855" target="_blank" rel="noopener" href="' + esc(waLink(x.phone) + '?text=' + encodeURIComponent(msg)) + '">💬 ابعتله اللينك والرقم على واتساب</a>' : '') +
+        '<button class="btn ghost" id="svCopy">📋 نسخ الرسالة</button>' : '') +
+      '<button class="btn ghost" id="svList">رجوع لقايمة الخدام</button></div>';
+    if ($('#svCopy', s)) $('#svCopy', s).onclick = function () {
+      try { navigator.clipboard.writeText(msg).then(function () { toast('اتنسخت ✓'); }); } catch (e) { toast('مقدرتش أنسخ'); }
+    };
+    $('#svList', s).onclick = function () { drawServants(s); };
+  }
+  function mapsUrl(d) {
+    var loc = toLatin(d.location || '').trim();
+    if (/^https:\/\//.test(loc)) return loc;
+    if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(loc)) return 'https://www.google.com/maps/search/?api=1&query=' + loc.replace(/\s/g, '');
+    if (d.address) return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(d.address);
+    return '';
   }
 
   /* ═════════ كارت الشماس ═════════ */
@@ -706,12 +1207,16 @@
       (a !== '' ? '<span>' + a + ' سنة</span>' : '') + (d._pend ? '<span>⏳ فيه تعديل مستني يتبعت</span>' : '') + '</div></div>' +
       '<div class="pbody">' +
       '<div class="card stats"><div><b>' + esc(d.pts || 0) + '</b><small>نقط السنة</small></div>' +
-      '<div><b>' + esc(d.att || 0) + (S.data.services ? '<small style="display:inline;font-size:13px"> من ' + S.data.services + '</small>' : '') + '</b><small>مرات الحضور</small></div>' +
+      '<div><b>' + esc(d.att || 0) + (d.sv ? '<small style="display:inline;font-size:13px"> من ' + d.sv + '</small>' : '') + '</b><small>مرات الحضور</small></div>' +
       '<div><b style="font-size:16px;padding:4px 0">' + esc(d.last ? showDate(d.last) : '—') + '</b><small>آخر حضور</small></div></div>' +
+      (d.miss >= 2 ? '<div class="msg err" style="margin:0 0 12px">⚠️ غايب آخر ' + d.miss + ' خدمات — محتاج افتقاد</div>' : '') +
       '<div class="card">' +
       phoneRow('📱', 'التليفون', d.phone) + phoneRow('👨', 'تليفون الأب', d.fatherPhone) + phoneRow('👩', 'تليفون الأم', d.motherPhone) +
       '<div class="kv"><span class="ic">🎂</span><span class="v"><small>تاريخ الميلاد</small>' +
       (d.birth ? '<b>' + esc(showDate(d.birth)) + (a !== '' ? ' — ' + a + ' سنة' : '') + '</b>' : '<b class="miss">ناقص</b>') + '</span></div>' +
+      '<div class="kv"><span class="ic">🏠</span><span class="v"><small>العنوان</small>' +
+      (d.address ? '<b>' + esc(d.address) + '</b>' : d.location ? '<b>📍 متحدد على الخريطة</b>' : '<b class="miss">ناقص</b>') + '</span>' +
+      (mapsUrl(d) ? '<span class="act"><a class="gmap" href="' + esc(mapsUrl(d)) + '" target="_blank" rel="noopener" aria-label="افتح في خرائط جوجل">🗺️</a></span>' : '') + '</div>' +
       '<div class="kv"><span class="ic">👨‍👩‍👦</span><span class="v"><small>الإخوات</small><b>' + esc(sibLine) + '</b>' +
       (sure.length ? '<div class="sib">' + sure.map(function (s) {
         return s.mine ? '<button data-go="' + esc(s.id) + '">' + esc(s.name) + ' — ' + esc(s.cls) + '</button>'
@@ -751,6 +1256,7 @@
   var FIELDS = [
     ['name', 'الاسم', 'text'], ['cls', 'الفصل', 'cls'], ['phone', 'التليفون', 'tel'], ['fatherPhone', 'تليفون الأب', 'tel'],
     ['motherPhone', 'تليفون الأم', 'tel'], ['birth', 'تاريخ الميلاد', 'date'], ['sibOut', 'عدد الإخوات بره الخدمة', 'num'],
+    ['address', 'العنوان', 'area'], ['location', 'اللوكيشن على الخريطة (لينك من جوجل مابس)', 'loc'],
     ['aliases', 'أسماء تانية بيتعرف بيها (افصل بـ ، )', 'text'], ['notes', 'ملاحظات', 'area']
   ];
   function openEdit(id) {
@@ -761,7 +1267,11 @@
       FIELDS.filter(function (f) { return can.indexOf(f[0]) >= 0; }).map(function (f) {
         var v = f[0] === 'aliases' ? (d.aliases || []).join('، ') : (d[f[0]] == null ? '' : d[f[0]]);
         var inp;
-        if (f[2] === 'area') inp = '<textarea class="t" data-f="' + f[0] + '">' + esc(v) + '</textarea>';
+        if (f[2] === 'area') inp = '<textarea class="t" data-f="' + f[0] + '"' + (f[0] === 'address' ? ' rows="2" style="min-height:58px"' : '') + '>' + esc(v) + '</textarea>';
+        else if (f[2] === 'loc') {
+          inp = '<input class="t ltr" style="display:block;width:100%" dir="ltr" data-f="location" value="' + esc(v) + '" placeholder="https://maps.app.goo.gl/…">' +
+            '<button class="btn ghost" type="button" id="here" style="margin-top:8px">📍 استخدم مكاني دلوقتي (لو إنت عند البيت)</button>';
+        }
         else if (f[2] === 'cls') {
           inp = '<select class="t" data-f="cls">' + (S.data.classes || []).concat(d.cls && (S.data.classes || []).indexOf(d.cls) < 0 ? [d.cls] : [])
             .map(function (c) { return '<option' + (c === d.cls ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>';
@@ -782,6 +1292,23 @@
       inp.oninput = chk;
       chk();
     });
+    if ($('#here', s)) {
+      $('#here', s).onclick = function () {
+        var b = this;
+        if (!navigator.geolocation) return toast('الموبايل ده مش بيدّي المكان');
+        b.disabled = true;
+        b.innerHTML = '<span class="ghost"><span class="spinner"></span></span> بيحدد المكان…';
+        navigator.geolocation.getCurrentPosition(function (p) {
+          $('[data-f="location"]', s).value = p.coords.latitude.toFixed(6) + ',' + p.coords.longitude.toFixed(6);
+          b.disabled = false;
+          b.textContent = '✓ اتحدد (دقته حوالي ' + Math.round(p.coords.accuracy) + ' متر)';
+        }, function () {
+          b.disabled = false;
+          b.textContent = '📍 استخدم مكاني دلوقتي (لو إنت عند البيت)';
+          toast('مقدرتش أحدد المكان — اسمح للموقع بالـ Location وجرّب تاني', 3500);
+        }, { enableHighAccuracy: true, timeout: 20000 });
+      };
+    }
     $('#saveEdit', s).onclick = function () {
       var changes = [];
       $$('[data-f]', s).forEach(function (inp) {
@@ -795,6 +1322,10 @@
         if (/Phone$|^phone$/.test(f)) v = normPhone(v);
         if (f === 'sibOut') v = v === '' ? '' : Math.max(0, Math.min(30, Math.round(Number(toLatin(v)) || 0)));
         if (f === 'name') { v = v.replace(/\s+/g, ' '); if (v.replace(/\s/g, '').length < 2) return; }
+        if (f === 'location' && v && !/^https:\/\//.test(v) && !/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(toLatin(v))) {
+          toast('اللوكيشن لازم يكون لينك من جوجل مابس أو «مكاني دلوقتي»', 3500);
+          return;
+        }
         old = d[f] == null ? '' : d[f];
         if (String(v) !== String(old)) changes.push({ f: f, v: v });
       });
@@ -823,6 +1354,8 @@
     ['sibOut', 'إخوات بره الخدمة', ['عدد الاخوات', 'الاخوات', 'عدد الاخوه', 'اخوات', 'الاخوه', 'siblings']],
     ['cls', 'الفصل', ['الفصل', 'فصل', 'السنه', 'السنه الدراسيه', 'المرحله', 'الصف', 'class', 'grade']],
     ['notes', 'ملاحظات', ['ملاحظات', 'ملاحظه', 'notes', 'note']],
+    ['location', 'اللوكيشن', ['اللوكيشن', 'لوكيشن', 'الموقع', 'لينك الموقع', 'location', 'maps', 'google maps', 'map']],
+    ['address', 'العنوان', ['العنوان', 'عنوان', 'السكن', 'محل السكن', 'عنوان السكن', 'address', 'home address', 'street']],
     ['aliases', 'أسماء تانية', ['اسم الدلع', 'الشهره', 'اسم الشهره', 'الدلع', 'nickname', 'nick name']],
     ['nameMore', 'باقي الاسم', ['middle name', 'last name', 'family name', 'surname', 'اسم الاب', 'اسم الجد', 'اسم العيله', 'اللقب']],
     ['name', 'الاسم', ['الاسم', 'اسم', 'اسم المخدوم', 'اسم الشماس', 'الاسم رباعي', 'الاسم ثلاثي', 'الاسم الثلاثي', 'الاسم الرباعي',
@@ -942,6 +1475,7 @@
         if (p.row.fatherPhone) bits.push('أب <span class="ltr">' + esc(p.row.fatherPhone) + '</span>');
         if (p.row.motherPhone) bits.push('أم <span class="ltr">' + esc(p.row.motherPhone) + '</span>');
         if (p.row.birth) bits.push('🎂 ' + esc(showDate(p.row.birth)));
+        if (p.row.address) bits.push('🏠 ' + esc(p.row.address.slice(0, 40)));
         return '<div class="prow"><div class="l1"><b>' + esc(p.row.name) + '</b><select data-row="' + i + '">' + o + '</select></div>' +
           '<div class="l2">' + (bits.join(' · ') || 'مفيش بيانات تانية') + '</div>' +
           (p.badPhone ? '<div class="l2 warn">⚠️ ' + esc(p.badPhone) + '</div>' : '') +
@@ -1026,6 +1560,8 @@
         birth: parseBirth(first(r, 'birth')),
         sibOut: (function (v) { v = toLatin(v).replace(/\D/g, ''); return v === '' ? '' : Math.min(30, Number(v)); })(first(r, 'sibOut')),
         notes: String(first(r, 'notes') || '').trim(),
+        address: String(first(r, 'address') || '').replace(/\s+/g, ' ').trim(),
+        location: String(first(r, 'location') || '').trim(),
         aliases: String(first(r, 'aliases') || '').trim()
       };
       var badList = ['phone', 'fatherPhone', 'motherPhone'].filter(function (f) { return row[f] && !phoneOk(row[f]); })

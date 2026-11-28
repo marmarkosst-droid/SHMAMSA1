@@ -1,6 +1,6 @@
 /* بيحفظ الصفحة على الموبايل عشان تفتح من غير نت.
    لما تغيّر أي ملف في التطبيق، زوّد رقم النسخة هنا عشان الموبايلات تاخد الجديد. */
-var CACHE = 'khedma-v1';
+var CACHE = 'khedma-v4';
 var FILES = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './icon-maskable.png', './fonts/cairo.css',
   './fonts/cairo-arabic-400-normal.woff2', './fonts/cairo-latin-400-normal.woff2',
